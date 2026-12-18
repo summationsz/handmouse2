@@ -20,7 +20,12 @@ async function targetTab() {
   return cache.tab;
 }
 
-chrome.runtime.onMessage.addListener(msg => {
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (msg && msg.target === 'bg' && msg.kind === 'zoom' && sender.tab) {
+    const id = sender.tab.id;
+    chrome.tabs.getZoom(id).then(z => chrome.tabs.setZoom(id, Math.min(5, Math.max(0.25, z * msg.factor)))).catch(() => {});
+    return;
+  }
   if (!msg || msg.target !== 'page') return;
   targetTab().then(id => {
     if (id !== null) chrome.tabs.sendMessage(id, msg, { frameId: 0 }).catch(() => {});

@@ -9,35 +9,43 @@ $('gain').onchange = () => localStorage.setItem('hm_gain', $('gain').value);
 
 const send = m => { try { chrome.runtime.sendMessage({ target: 'page', ...m }).catch(() => {}); } catch (e) {} };
 
-let cx = 0.5, cy = 0.5;                 // normalized cursor (0..1)
+let cx = 0.5, cy = 0.5;
 const hist = [];
-let pinchState = false, rawMode = 'idle', stableMode = 'idle', modeCount = 0;
+const pinchSt = [false, false];
+let rawMode = 'idle', stableMode = 'idle', modeCount = 0;
 let lastY = null, lostFrames = 0, hidden = true;
+let swipeHist = [], lastSwipe = 0;
+let zoomCount = 0, lastDist = null;
 
 const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const ext = (l, tip, pip) => d(l[tip], l[0]) > d(l[pip], l[0]) * 1.1;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
-function classify(l) {
+function classify(l, i) {
   const size = d(l[0], l[9]);
   const idx = ext(l, 8, 6), mid = ext(l, 12, 10), rng = ext(l, 16, 14), pky = ext(l, 20, 18);
   const ratio = d(l[4], l[8]) / size;
-  pinchState = pinchState ? ratio < 0.45 : ratio < 0.28;
-  if (pinchState && mid && rng && pky) return 'ok';
-  if (pinchState && !mid && !rng && !pky) return 'click';
-  if (!pinchState && idx && mid && !rng && !pky) return 'two';
-  if (!pinchState && idx && !mid && !rng && !pky) return 'point';
+  pinchSt[i] = pinchSt[i] ? ratio < 0.45 : ratio < 0.28;
+  const pinch = pinchSt[i];
+  if (pinch && mid && rng && pky) return 'ok';
+  if (pinch && !mid && !rng && !pky) return 'click';
+  if (!pinch && idx && mid && rng && pky) return 'palm';
+  if (!pinch && idx && mid && !rng && !pky) return 'two';
+  if (!pinch && idx && !mid && !rng && !pky) return 'point';
   return 'idle';
 }
 
-const LABELS = { point: 'Pointing', click: 'Click', ok: 'Scroll (👌)', two: 'Scroll (2 fingers)', idle: 'Hand idle' };
+const LABELS = {
+  point: 'Pointing', click: 'Click', ok: 'Scroll (👌)', two: 'Scroll (2 fingers)',
+  palm: 'Open palm: swipe for back/forward', idle: 'Hand idle', zoom: 'Zoom (two 👌)'
+};
 
 function onResults(res) {
   ctx.clearRect(0, 0, cv.width, cv.height);
-  const l = res.multiHandLandmarks && res.multiHandLandmarks[0];
-  if (!l || $('pause').checked) {
+  const hands = res.multiHandLandmarks || [];
+  if (!hands.length || $('pause').checked) {
     if (++lostFrames > 5) {
-      stableMode = 'idle'; lastY = null;
+      stableMode = 'idle'; lastY = null; swipeHist = []; lastDist = null; zoomCount = 0;
       statusEl.textContent = $('pause').checked ? 'Paused' : 'No hand';
       if (!hidden) { send({ kind: 'hide' }); hidden = true; }
     }
@@ -45,14 +53,34 @@ function onResults(res) {
   }
   lostFrames = 0;
   ctx.fillStyle = '#4cf';
-  l.forEach(p => { ctx.beginPath(); ctx.arc(p.x * cv.width, p.y * cv.height, 4, 0, 7); ctx.fill(); });
+  hands.forEach(l => l.forEach(p => { ctx.beginPath(); ctx.arc(p.x * cv.width, p.y * cv.height, 4, 0, 7); ctx.fill(); }));
 
-  const m = classify(l);
+  const l = hands[0];
+  const m = classify(l, 0);
+  const m2 = hands[1] ? classify(hands[1], 1) : null;
+
+  // ---- two-hand 👌: zoom ----
+  if (m === 'ok' && m2 === 'ok') {
+    zoomCount++;
+    if (zoomCount >= 2) {
+      const dist = d(hands[0][9], hands[1][9]);
+      if (lastDist) {
+        const factor = dist / lastDist;
+        if (Math.abs(factor - 1) > 0.01) send({ kind: 'zoom', factor });
+      }
+      lastDist = dist;
+      stableMode = 'zoom'; lastY = null; swipeHist = [];
+      statusEl.textContent = LABELS.zoom;
+      return;
+    }
+  } else { zoomCount = 0; lastDist = null; }
+
+  // ---- single hand modes (first hand) ----
   if (m === rawMode) modeCount++; else { rawMode = m; modeCount = 0; }
   const prev = stableMode;
   if (modeCount >= 1) stableMode = rawMode;
-  if (stableMode !== prev) lastY = null;
-  statusEl.textContent = LABELS[stableMode];
+  if (stableMode !== prev) { lastY = null; swipeHist = []; }
+  statusEl.textContent = LABELS[stableMode] || stableMode;
 
   if (stableMode === 'point') {
     const nx = clamp(((1 - l[8].x) - 0.15) / 0.7, 0, 1);
@@ -66,7 +94,7 @@ function onResults(res) {
     cx = p[0]; cy = p[1];
     send({ kind: 'click', nx: cx, ny: cy }); hidden = false;
   }
-  if (stableMode === 'ok' || stableMode === 'two') {
+  if ((stableMode === 'ok' || stableMode === 'two') && hands.length === 1) {
     const y = stableMode === 'ok' ? l[9].y : (l[8].y + l[12].y) / 2;
     if (lastY !== null) {
       let dy = (y - lastY) * parseFloat($('gain').value);
@@ -74,6 +102,21 @@ function onResults(res) {
       send({ kind: 'scroll', dy });
     }
     lastY = y;
+  }
+
+  // ---- open palm swipe: right = forward, left = back ----
+  if (stableMode === 'palm') {
+    const now = performance.now();
+    swipeHist.push({ t: now, x: 1 - l[9].x, y: l[9].y });
+    swipeHist = swipeHist.filter(s => now - s.t < 450);
+    if (swipeHist.length >= 4 && now - lastSwipe > 1200) {
+      const a = swipeHist[0], b = swipeHist[swipeHist.length - 1];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      if (Math.abs(dx) > 0.28 && Math.abs(dy) < 0.2) {
+        send({ kind: 'nav', dir: dx > 0 ? 'forward' : 'back' });
+        lastSwipe = now; swipeHist = [];
+      }
+    }
   }
 }
 
@@ -85,7 +128,7 @@ async function start() {
   } catch (e) { statusEl.textContent = 'Camera blocked: allow it, then reopen'; return; }
   statusEl.textContent = 'Loading model...';
   const hands = new Hands({ locateFile: f => 'lib/hands/' + f });
-  hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.6 });
+  hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.6 });
   hands.onResults(onResults);
   let busy = false;
   const tick = new Worker('tick-worker.js');

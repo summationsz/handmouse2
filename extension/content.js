@@ -30,6 +30,15 @@ if (window === window.top) {
     setTimeout(() => r.remove(), 450);
   }
 
+  function toast(text) {
+    const t = document.createElement('div');
+    t.textContent = text;
+    t.style.cssText = 'position:fixed;left:50%;top:24px;transform:translateX(-50%);background:#1f56e0;color:#fff;' +
+      'font:600 16px system-ui,sans-serif;padding:8px 18px;border-radius:8px;z-index:2147483647;pointer-events:none';
+    document.documentElement.appendChild(t);
+    setTimeout(() => t.remove(), 800);
+  }
+
   function click() {
     const el = document.elementFromPoint(x, y);
     if (!el) return;
@@ -57,6 +66,18 @@ if (window === window.top) {
       cur.style.display = 'block'; cur.style.left = x + 'px'; cur.style.top = y + 'px';
       cur.style.transform = 'scale(.6)';
       click();
+    }
+    if (m.kind === 'nav') {
+      toast(m.dir === 'back' ? '← Back' : 'Forward →');
+      if (m.dir === 'back') history.back(); else history.forward();
+    }
+    if (m.kind === 'zoom') {
+      // Try app-level zoom first (maps, images, docs): ctrl+wheel. Fall back to browser zoom.
+      const el = document.elementFromPoint(x, y) || document.body;
+      const ev = new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true,
+        deltaY: -Math.log(m.factor) * 400, clientX: x, clientY: y });
+      const handled = !el.dispatchEvent(ev);
+      if (!handled) chrome.runtime.sendMessage({ target: 'bg', kind: 'zoom', factor: m.factor });
     }
     if (m.kind === 'scroll') {
       const px = m.dy * innerHeight;
