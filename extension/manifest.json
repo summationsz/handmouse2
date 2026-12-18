@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Hand Mouse",
+  "version": "1.0",
+  "description": "Scroll and click web pages with hand gestures using your camera.",
+  "action": { "default_title": "Start Hand Mouse" },
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_idle" }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  }
+}
