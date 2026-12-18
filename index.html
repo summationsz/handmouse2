@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand Mouse</title>
+<style>
+  :root { --bg:#edf0f4; --ink:#17202b; --muted:#5d6b7c; --line:#c9d1dc; --accent:#1f56e0; --card:#fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161b22; --ink:#e8edf3; --muted:#92a0b2; --line:#2c3644; --accent:#6c93ff; --card:#1e252e; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 32px 20px 160px; }
+  h1 { font-size: 28px; margin: 0 0 4px; }
+  p.sub { color: var(--muted); margin: 0 0 24px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:16px; }
+  button, label.chk { font:inherit; }
+  button { background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:10px 16px; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .legend { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 18px; margin-bottom:24px; }
+  .legend div { padding:2px 0; }
+  .block { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:20px; margin:0 0 16px; min-height:180px; }
+  #count { font-weight:600; }
+  #cam { position:fixed; right:12px; bottom:12px; width:240px; height:180px; border-radius:8px; overflow:hidden; border:1px solid var(--line); background:#000; z-index:50; }
+  #cam video, #cam canvas { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; transform:scaleX(-1); }
+  #status { position:fixed; left:12px; bottom:12px; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 14px; z-index:50; font-weight:600; }
+  #cursor { position:fixed; left:0; top:0; width:26px; height:26px; margin:-13px 0 0 -13px; border:3px solid var(--accent); border-radius:50%; pointer-events:none; z-index:100; display:none; transition: transform .08s, background .08s; }
+  #cursor.down { transform:scale(.6); background:var(--accent); }
+  .ripple { position:fixed; width:40px; height:40px; margin:-20px 0 0 -20px; border-radius:50%; border:2px solid var(--accent); pointer-events:none; z-index:99; animation:rp .4s ease-out forwards; }
+  @keyframes rp { to { transform:scale(2); opacity:0; } }
+  @media (prefers-reduced-motion: reduce) { .ripple { animation:none; opacity:0; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hand Mouse</h1>
+  <p class="sub">Control this page with your hand. Camera video stays on your device.</p>
+
+  <div class="row">
+    <button class="primary" id="start">Start camera</button>
+    <label class="chk"><input type="checkbox" id="invert"> Invert scroll</label>
+    <label class="chk">Scroll speed <input type="range" id="gain" min="1" max="8" step="0.5" value="3"></label>
+  </div>
+
+  <div class="legend">
+    <div><b>Point</b> (index finger only): move cursor</div>
+    <div><b>Pinch</b> (thumb + index, other fingers curled): click</div>
+    <div><b>👌 sign</b>, move hand up/down: scroll</div>
+    <div><b>Two fingers up</b> (index + middle), move up/down: scroll</div>
+  </div>
+
+  <div class="row">
+    <button id="t1">Test button A</button>
+    <button id="t2">Test button B</button>
+    <span>Clicks: <span id="count">0</span></span>
+  </div>
+
+  <div class="block">Section 1. Scroll down with a gesture.</div>
+  <div class="block">Section 2</div>
+  <div class="block">Section 3</div>
+  <div class="block">Section 4</div>
+  <div class="block">Section 5</div>
+  <div class="block">Section 6</div>
+  <div class="block">Section 7. End of page.</div>
+</main>
+
+<div id="cam"><video id="v" playsinline muted></video><canvas id="c" width="640" height="480"></canvas></div>
+<div id="status">Camera off</div>
+<div id="cursor"></div>
+
+<script src="lib/camera_utils/camera_utils.js"></script>
+<script src="lib/hands/hands.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const video = $('v'), cv = $('c'), ctx = cv.getContext('2d');
+const cursorEl = $('cursor'), statusEl = $('status');
+
+let count = 0;
+document.querySelectorAll('#t1,#t2').forEach(b => b.addEventListener('click', () => { $('count').textContent = ++count; }));
+
+// ---- state ----
+let cx = innerWidth / 2, cy = innerHeight / 2;
+const hist = [];              // recent cursor positions (to avoid drift when pinching)
+let pinchState = false;
+let rawMode = 'idle', stableMode = 'idle', modeCount = 0;
+let lastY = null;
+let hasHand = false, lostFrames = 0;
+
+const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const ext = (l, tip, pip) => d(l[tip], l[0]) > d(l[pip], l[0]) * 1.1;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+function classify(l) {
+  const size = d(l[0], l[9]);
+  const idx = ext(l, 8, 6), mid = ext(l, 12, 10), rng = ext(l, 16, 14), pky = ext(l, 20, 18);
+  const ratio = d(l[4], l[8]) / size;
+  pinchState = pinchState ? ratio < 0.45 : ratio < 0.28;   // hysteresis
+
+  if (pinchState && mid && rng && pky) return 'ok';          // 👌
+  if (pinchState && !mid && !rng && !pky) return 'click';    // pinch, others curled
+  if (!pinchState && idx && mid && !rng && !pky) return 'two';
+  if (!pinchState && idx && !mid && !rng && !pky) return 'point';
+  return 'idle';
+}
+
+function fireClick(x, y) {
+  const r = document.createElement('div');
+  r.className = 'ripple'; r.style.left = x + 'px'; r.style.top = y + 'px';
+  document.body.appendChild(r); setTimeout(() => r.remove(), 450);
+  const el = document.elementFromPoint(x, y);
+  if (el) el.click();
+}
+
+const LABELS = { point:'Pointing', click:'Click', ok:'Scroll (👌)', two:'Scroll (2 fingers)', idle:'Hand idle' };
+
+function onResults(res) {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const l = res.multiHandLandmarks && res.multiHandLandmarks[0];
+  if (!l) {
+    if (++lostFrames > 5) { hasHand = false; stableMode = 'idle'; lastY = null; cursorEl.classList.remove('down'); statusEl.textContent = 'No hand'; }
+    return;
+  }
+  lostFrames = 0; hasHand = true;
+
+  // draw landmarks
+  ctx.fillStyle = '#4cf';
+  l.forEach(p => { ctx.beginPath(); ctx.arc(p.x * cv.width, p.y * cv.height, 4, 0, 7); ctx.fill(); });
+
+  // mode with 2-frame debounce
+  const m = classify(l);
+  if (m === rawMode) modeCount++; else { rawMode = m; modeCount = 0; }
+  const prev = stableMode;
+  if (modeCount >= 1) stableMode = rawMode;
+  if (stableMode !== prev) lastY = null;
+
+  cursorEl.style.display = 'block';
+  statusEl.textContent = LABELS[stableMode];
+
+  if (stableMode === 'point') {
+    // map the middle of the camera view to the whole screen (mirrored)
+    const nx = clamp(((1 - l[8].x) - 0.15) / 0.7, 0, 1);
+    const ny = clamp((l[8].y - 0.1) / 0.7, 0, 1);
+    cx += (nx * innerWidth - cx) * 0.35;
+    cy += (ny * innerHeight - cy) * 0.35;
+    hist.push([cx, cy]); if (hist.length > 6) hist.shift();
+    cursorEl.classList.remove('down');
+  }
+
+  if (stableMode === 'click') {
+    cursorEl.classList.add('down');
+    if (prev !== 'click') {
+      const p = hist.length ? hist[0] : [cx, cy];   // position from a few frames ago
+      cx = p[0]; cy = p[1];
+      fireClick(cx, cy);
+    }
+  }
+
+  if (stableMode === 'ok' || stableMode === 'two') {
+    const y = stableMode === 'ok' ? l[9].y : (l[8].y + l[12].y) / 2;
+    if (lastY !== null) {
+      let dy = (y - lastY) * innerHeight * parseFloat($('gain').value);
+      if ($('invert').checked) dy = -dy;
+      if (Math.abs(dy) > 1) scrollBy(0, dy);
+    }
+    lastY = y;
+  }
+
+  cursorEl.style.left = cx + 'px';
+  cursorEl.style.top = cy + 'px';
+}
+
+// ---- start ----
+$('start').addEventListener('click', async () => {
+  $('start').disabled = true;
+  if (typeof Hands === 'undefined' || typeof Camera === 'undefined') {
+    statusEl.textContent = 'Missing lib/ folder: run the fetch-libs workflow first';
+    $('start').disabled = false; return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    statusEl.textContent = 'No camera API: open via https:// URL, not a preview';
+    $('start').disabled = false; return;
+  }
+  statusEl.textContent = 'Loading model...';
+  const hands = new Hands({ locateFile: f => 'lib/hands/' + f });
+  hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.6 });
+  hands.onResults(onResults);
+  const cam = new Camera(video, { onFrame: async () => { await hands.send({ image: video }); }, width: 640, height: 480 });
+  try { await cam.start(); statusEl.textContent = 'No hand'; }
+  catch (e) { statusEl.textContent = 'Camera blocked: allow access and reload'; $('start').disabled = false; }
+});
+</script>
+</body>
+</html>
