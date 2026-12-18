@@ -1,5 +1,14 @@
 const $ = id => document.getElementById(id);
-const video = $('v'), cv = $('c'), ctx = cv.getContext('2d'), statusEl = $('status'), dbg = $('dbg');
+const video = $('v'), cv = $('c'), ctx = cv.getContext('2d');
+const statusRaw = $('status'), dbgRaw = $('dbg');
+let dbgT = 0;
+const statusEl = { set textContent(t) { if (statusRaw.textContent !== t) statusRaw.textContent = t; } };
+const dbg = { set textContent(t) { const n = performance.now(); if (n - dbgT > 250) { dbgT = n; dbgRaw.textContent = t; } } };
+
+// tracking rate (stable default 30; raise if your PC keeps up)
+$('fps').value = localStorage.getItem('hm_fps') || '30';
+$('fps').onchange = () => { localStorage.setItem('hm_fps', $('fps').value); location.reload(); };
+const targetFps = parseInt($('fps').value) || 30;
 
 $('invert').checked = localStorage.getItem('hm_invert') === '1';
 $('gain').value = localStorage.getItem('hm_gain') || '3';
@@ -141,7 +150,7 @@ function onResults(res) {
   lostFrames = 0;
   const now = performance.now();
   ctx.fillStyle = '#4cf';
-  hands.forEach(l => l.forEach(p => { ctx.beginPath(); ctx.arc(p.x * cv.width, p.y * cv.height, 4, 0, 7); ctx.fill(); }));
+  ctx.beginPath(); hands.forEach(l => l.forEach(p => { const px = p.x * cv.width, py = p.y * cv.height; ctx.moveTo(px + 3, py); ctx.arc(px, py, 3, 0, 7); })); ctx.fill();
 
   // ---- assign hands to slots ----
   const used = [null, null];
@@ -205,7 +214,7 @@ async function start() {
   const saved = localStorage.getItem('hm_cam');
   const sel = $('camsel');
   try {
-    const video_c = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } };
+    const video_c = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: targetFps >= 45 ? 60 : 30 } };
     if (saved) video_c.deviceId = { exact: saved };
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ video: video_c }); }
@@ -229,10 +238,11 @@ async function start() {
   hands.onResults(onResults);
   let busy = false;
   const tick = new Worker('tick-worker.js');
-  let lastVT = -1;
+  let lastRun = 0;
   tick.onmessage = async () => {
-    if (busy || video.readyState < 2 || video.currentTime === lastVT) return;
-    lastVT = video.currentTime;
+    const t = performance.now();
+    if (busy || video.readyState < 2 || t - lastRun < 1000 / targetFps - 2) return;
+    lastRun = t;
     busy = true;
     try { await hands.send({ image: video }); } catch (e) {}
     busy = false;

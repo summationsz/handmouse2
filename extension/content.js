@@ -1,13 +1,14 @@
 // Runs in the top frame of every page: draws the cursor, scrolls and clicks.
 if (window === window.top) {
-  let cur = null, x = innerWidth / 2, y = innerHeight / 2, acc = 0;
+  let cur = null, x = innerWidth / 2, y = innerHeight / 2, acc = 0, sTarget = null, sT = 0;
+  const place = s => { cur.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + s + ')'; };
 
   function ensure() {
     if (cur) return;
     cur = document.createElement('div');
     cur.style.cssText = 'position:fixed;left:0;top:0;width:26px;height:26px;margin:-13px 0 0 -13px;' +
       'border:3px solid #1f56e0;border-radius:50%;background:rgba(255,255,255,.35);box-sizing:border-box;' +
-      'pointer-events:none;z-index:2147483647;display:none;transition:transform .08s';
+      'pointer-events:none;z-index:2147483647;display:none;will-change:transform';
     document.documentElement.appendChild(cur);
   }
 
@@ -58,13 +59,11 @@ if (window === window.top) {
     if (m.kind === 'hide') { cur.style.display = 'none'; return; }
     if (m.kind === 'cursor') {
       x = m.nx * innerWidth; y = m.ny * innerHeight;
-      cur.style.display = 'block'; cur.style.transform = 'scale(1)';
-      cur.style.left = x + 'px'; cur.style.top = y + 'px';
+      cur.style.display = 'block'; place(1);
     }
     if (m.kind === 'click') {
       x = m.nx * innerWidth; y = m.ny * innerHeight;
-      cur.style.display = 'block'; cur.style.left = x + 'px'; cur.style.top = y + 'px';
-      cur.style.transform = 'scale(.6)';
+      cur.style.display = 'block'; place(0.6);
       click();
     }
     if (m.kind === 'toast') { toast(m.text); return; }
@@ -81,7 +80,9 @@ if (window === window.top) {
       const px = Math.trunc(acc);
       if (px === 0) return;
       acc -= px;
-      const t = scrollableAt(document.elementFromPoint(x, y));
+      const nowT = Date.now();
+      if (nowT - sT > 400) { sTarget = scrollableAt(document.elementFromPoint(x, y)); sT = nowT; }   // cached: no layout work per message
+      const t = sTarget;
       const o = { top: px, left: 0, behavior: 'instant' };   // ignore smooth-scroll lag
       if (t) t.scrollBy(o); else window.scrollBy(o);
     }
