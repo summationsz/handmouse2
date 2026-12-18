@@ -1,6 +1,6 @@
 // Runs in the top frame of every page: draws the cursor, scrolls and clicks.
 if (window === window.top) {
-  let cur = null, x = innerWidth / 2, y = innerHeight / 2;
+  let cur = null, x = innerWidth / 2, y = innerHeight / 2, acc = 0;
 
   function ensure() {
     if (cur) return;
@@ -67,10 +67,7 @@ if (window === window.top) {
       cur.style.transform = 'scale(.6)';
       click();
     }
-    if (m.kind === 'nav') {
-      toast(m.dir === 'back' ? '← Back' : 'Forward →');
-      if (m.dir === 'back') history.back(); else history.forward();
-    }
+    if (m.kind === 'toast') { toast(m.text); return; }
     if (m.kind === 'zoom') {
       // Try app-level zoom first (maps, images, docs): ctrl+wheel. Fall back to browser zoom.
       const el = document.elementFromPoint(x, y) || document.body;
@@ -80,10 +77,13 @@ if (window === window.top) {
       if (!handled) chrome.runtime.sendMessage({ target: 'bg', kind: 'zoom', factor: m.factor });
     }
     if (m.kind === 'scroll') {
-      const px = m.dy * innerHeight;
-      if (Math.abs(px) < 1) return;
+      acc += m.dy * innerHeight;          // keep fractions so slow scrolls aren't lost
+      const px = Math.trunc(acc);
+      if (px === 0) return;
+      acc -= px;
       const t = scrollableAt(document.elementFromPoint(x, y));
-      if (t) t.scrollBy(0, px); else window.scrollBy(0, px);
+      const o = { top: px, left: 0, behavior: 'instant' };   // ignore smooth-scroll lag
+      if (t) t.scrollBy(o); else window.scrollBy(o);
     }
   });
 }
