@@ -1,0 +1,25 @@
+name: fetch-libs
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download MediaPipe
+        run: |
+          mkdir -p lib/hands lib/camera_utils extension/lib/hands tmp
+          cd tmp
+          npm pack @mediapipe/hands@0.4.1675469240 @mediapipe/camera_utils@0.3.1675466862
+          tar xzf mediapipe-hands-*.tgz -C ../lib/hands --strip-components=1
+          tar xzf mediapipe-camera_utils-*.tgz -C ../lib/camera_utils --strip-components=1
+          cp -r ../lib/hands/. ../extension/lib/hands/
+          cd .. && rm -rf tmp
+      - name: Commit
+        run: |
+          git config user.name github-actions
+          git config user.email actions@github.com
+          git add lib extension/lib
+          git commit -m "add mediapipe libs" || exit 0
+          git push
