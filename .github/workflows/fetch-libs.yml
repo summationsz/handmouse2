@@ -9,14 +9,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Download MediaPipe
         run: |
-          mkdir -p lib/hands lib/camera_utils lib/face_detection extension/lib/hands extension/lib/face_detection tmp
+          mkdir -p lib/hands lib/camera_utils extension/lib/hands tmp
           cd tmp
-          npm pack @mediapipe/hands@0.4.1675469240 @mediapipe/camera_utils@0.3.1675466862 @mediapipe/face_detection@0.4.1646425229
+          npm pack @mediapipe/hands@0.4.1675469240 @mediapipe/camera_utils@0.3.1675466862
           tar xzf mediapipe-hands-*.tgz -C ../lib/hands --strip-components=1
           tar xzf mediapipe-camera_utils-*.tgz -C ../lib/camera_utils --strip-components=1
-          tar xzf mediapipe-face_detection-*.tgz -C ../lib/face_detection --strip-components=1
           cp -r ../lib/hands/. ../extension/lib/hands/
-          cp -r ../lib/face_detection/. ../extension/lib/face_detection/
           cd .. && rm -rf tmp
       - name: Commit
         run: |
