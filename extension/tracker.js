@@ -12,8 +12,6 @@ const bind = (id, key, def, reload) => {
 };
 $('invert').checked = localStorage.getItem('hm_invert') === '1';
 $('invert').onchange = () => localStorage.setItem('hm_invert', $('invert').checked ? '1' : '0');
-$('tilt').checked = localStorage.getItem('hm_tilt') !== '0';
-$('tilt').onchange = () => localStorage.setItem('hm_tilt', $('tilt').checked ? '1' : '0');
 bind('cspeed', 'hm7_cspeed', '4');
 bind('gain', 'hm7_gain', '5');
 bind('swipe', 'hm5_swipe', '1.6');
@@ -21,7 +19,7 @@ bind('fps', 'hm_fps', '30', true);
 const targetFps = parseInt($('fps').value) || 30;
 
 let lastSent = '-';
-const LOGGED = ['nav', 'tab', 'zoom', 'click', 'home', 'emoji'];
+const LOGGED = ['nav', 'tab', 'zoom', 'click', 'home', 'emoji', 'top', 'kbd'];
 const send = m => {
   if (LOGGED.includes(m.kind)) lastSent = m.kind + (m.dir ? ' ' + m.dir : '') + (m.factor ? ' ' + m.factor.toFixed(2) : '') + (m.text ? ' ' + m.text : '');
   try { chrome.runtime.sendMessage({ target: 'page', ...m }).catch(() => {}); } catch (e) {}
@@ -32,7 +30,7 @@ const hud = t => { const n = performance.now(); if (t === lastHud && n - lastHud
 const TESTS = {
   back: { kind: 'nav', dir: 'back' }, forward: { kind: 'nav', dir: 'forward' },
   tabL: { kind: 'tab', dir: 'left' }, tabR: { kind: 'tab', dir: 'right' },
-  zin: { kind: 'zoom', factor: 1.2 }, zout: { kind: 'zoom', factor: 0.83 }, home: { kind: 'home' }
+  zin: { kind: 'zoom', factor: 1.2 }, zout: { kind: 'zoom', factor: 0.83 }, home: { kind: 'home' }, top: { kind: 'top' }, kbd: { kind: 'kbd' }
 };
 document.querySelectorAll('[data-t]').forEach(b => b.onclick = () => send(TESTS[b.dataset.t]));
 
@@ -87,15 +85,16 @@ function swipeStep(tr, active, x, y, size, now) {
 // ---------- per-hand state (slot 0 = left in the mirrored view, slot 1 = right) ----------
 const newSlot = x => ({ pinch: false, pinchRaw: false, raw: 'idle', stable: 'idle', cnt: 0, lastX: x, missing: 99,
   pinchFrames: 0, clicked: false, anchor: null, sy: null, pf: null,
-  gunFrames: 0, gunGap: 0, gunFired: false, gunDir: null, swipe: newTracker() });
+  gunBase: null, gunN: 0, gunGap: 0, gunArmed: true, swipe: newTracker() });
 const slots = [newSlot(0.25), newSlot(0.75)];
 const resetSlot = S => Object.assign(S, newSlot(S.lastX));
 
-let cx = 0.5, cy = 0.5, lastCursorT = 0, lastClick = 0, lastTab = 0, lastHome = 0, lastEmoji = 0, lastToggle = 0;
+let cx = 0.5, cy = 0.5, lastCursorT = 0, lastClick = 0, lastTab = 0, lastHome = 0, lastEmoji = 0, lastToggle = 0, lastTop = 0, lastKbd = 0;
 let hidden = true, lostFrames = 0, scrolling = false, lastScrollHud = 0;
 let zoomCount = 0, zoomMiss = 0, zoomRef = null, mid1 = 0, mid2 = 0;
-let frames = 0, fps = 0, fpsT = performance.now(), enabled = true, tiltDeg = null;
-const holds = { palm: { start: 0, miss: 0, pos: null }, fist: { start: 0, miss: 0, pos: null } };
+let frames = 0, fps = 0, fpsT = performance.now(), enabled = true;
+const holds = { palm: { start: 0, miss: 0, pos: null }, fist: { start: 0, miss: 0, pos: null },
+  thumbs: { start: 0, miss: 0, pos: null }, pinky: { start: 0, miss: 0, pos: null } };
 
 function hold(H, cond, pts, now, ms, still) {
   if (cond) {
@@ -137,28 +136,30 @@ function classify(l, S) {
   const [idx, mid, rng, pky] = f;
   const ratio = d(l[4], l[8]) / size;
   S.pinchRaw = S.pinchRaw ? ratio < 0.42 : ratio < 0.25;
-  const fist = d(l[8], l[5]) < 0.5 * size && d(l[12], l[9]) < 0.62 * size &&
-               d(l[16], l[13]) < 0.62 * size && d(l[20], l[17]) < 0.62 * size;
-  S.pinch = S.pinchRaw && !fist;
+  // all four fingers curled tight = fist or thumbs-up
+  const curled = d(l[8], l[5]) < 0.5 * size && d(l[12], l[9]) < 0.62 * size &&
+                 d(l[16], l[13]) < 0.62 * size && d(l[20], l[17]) < 0.62 * size;
+  // thumb sticking up: long and clearly above its base joint
+  const thumbUp = d(l[4], l[2]) > 0.6 * size && (l[2].y - l[4].y) > 0.45 * size;
+  // thumb lean in degrees: 0 = straight up, + = leaning to your right (mirrored view)
+  const thumbAngle = Math.atan2((l[2].x - l[4].x) * asp, l[2].y - l[4].y) * 180 / Math.PI;
+  S.pinch = S.pinchRaw && !curled;
   const others = (mid ? 1 : 0) + (rng ? 1 : 0) + (pky ? 1 : 0);
-  let mode = 'idle', dir = null;
-  if (fist) mode = 'fist';
+  let mode = 'idle';
+  if (curled && thumbUp) mode = 'thumbsup';
+  else if (curled) mode = 'fist';
   else if (S.pinch) mode = others >= 2 ? 'ok' : 'click';
   else if (idx && mid && rng && pky) mode = 'palm';
   else if (mid && !idx && !rng && !pky) mode = 'middle';
+  else if (pky && !idx && !mid && !rng) mode = 'pinky';
+  else if (idx && mid && !rng && !pky && thumbUp) mode = 'gun';      // finger gun: thumb up + index & middle out
   else if (idx && mid && !rng && !pky) mode = 'two';
-  else if (idx && !mid && !rng && !pky) {
-    const dxm = (l[5].x - l[8].x) * asp, dy = l[8].y - l[5].y;      // + = pointing right on screen
-    const horizontal = Math.abs(dxm) > 1.2 * Math.abs(dy);
-    const thumbOut = d(l[4], l[5]) > 0.6 * size;
-    if (horizontal && thumbOut) { mode = 'gun'; dir = dxm > 0 ? 'right' : 'left'; }
-    else mode = 'point';
-  }
-  return { mode, dir, f, ratio, size, pinch: S.pinch };
+  else if (idx && !mid && !rng && !pky) mode = 'point';
+  return { mode, thumbAngle, f, ratio, size, pinch: S.pinch };
 }
 
 const LABELS = { point: 'Pointing', click: 'Pinch (click)', ok: 'Pinch', two: 'Scroll ✌', palm: 'Palm (swipe)',
-  fist: 'Fist', middle: '🖕', gun: 'Gun (tab)', idle: 'Idle' };
+  fist: 'Fist', thumbsup: 'Thumbs up', pinky: 'Pinky', middle: '🖕', gun: 'Finger gun (tilt = tab)', idle: 'Idle' };
 
 function act(l, S, h, now, own, other) {
   const m = h.mode;
@@ -210,15 +211,19 @@ function act(l, S, h, now, own, other) {
   const sp = swipeStep(S.swipe, m === 'palm', 1 - l[9].x, l[9].y, h.size, now);
   if (sp) send({ kind: 'nav', dir: sp > 0 ? 'forward' : 'back' });
 
-  // gun finger: points right/left = switch tab (hold ~6 frames, once per gesture)
+  // finger gun (thumb up + index & middle out): tilt it left/right = switch tab.
+  // After each tilt it must return near its starting position before the next tilt counts.
   if (m === 'gun') {
     S.gunGap = 0;
-    if (S.gunDir !== h.dir) { S.gunDir = h.dir; S.gunFrames = 0; }
-    if (++S.gunFrames >= 6 && !S.gunFired && now - lastTab > 900) {
-      S.gunFired = true; lastTab = now;
-      send({ kind: 'tab', dir: h.dir });
+    const a = h.thumbAngle;
+    if (S.gunN < 5) { S.gunBase = S.gunBase === null ? a : (S.gunBase * S.gunN + a) / (S.gunN + 1); S.gunN++; }   // learn start position
+    else {
+      const dev = a - S.gunBase;
+      if (S.gunArmed) {
+        if (Math.abs(dev) > 25 && now - lastTab > 500) { S.gunArmed = false; lastTab = now; send({ kind: 'tab', dir: dev > 0 ? 'right' : 'left' }); }
+      } else if (Math.abs(dev) < 12) S.gunArmed = true;                                                          // back home: re-arm
     }
-  } else if (++S.gunGap > 3) { S.gunFrames = 0; S.gunFired = false; S.gunDir = null; }
+  } else if (++S.gunGap > 3) { S.gunBase = null; S.gunN = 0; S.gunArmed = true; }
 }
 
 function onResults(res) {
@@ -229,9 +234,9 @@ function onResults(res) {
   if (!hands.length) {
     if (++lostFrames > 5) {
       slots.forEach(resetSlot); zoomRef = null; zoomCount = 0; mid1 = mid2 = 0;
-      holds.palm.start = holds.fist.start = 0; setScroll(0);
+      holds.palm.start = holds.fist.start = holds.thumbs.start = holds.pinky.start = 0; setScroll(0);
       statusEl.textContent = enabled ? 'No hand' : 'OFF: hold both open palms to turn on';
-      dbg.textContent = 'v7 | fps ' + fps + ' | hands: 0 | tilt ' + (tiltDeg === null ? '-' : tiltDeg.toFixed(0) + '°') + '\nlast sent: ' + lastSent;
+      dbg.textContent = 'v7 | fps ' + fps + ' | hands: 0\nlast sent: ' + lastSent;
       if (!hidden) { send({ kind: 'hide' }); hidden = true; }
     }
     return;
@@ -259,7 +264,7 @@ function onResults(res) {
   }
 
   const names = ['L', 'R'];
-  dbg.textContent = 'v7 | fps ' + fps + ' | hands: ' + hands.length + ' | tilt ' + (tiltDeg === null ? '-' : tiltDeg.toFixed(0) + '°') + '\n' +
+  dbg.textContent = 'v7 | fps ' + fps + ' | hands: ' + hands.length + '\n' +
     hs.map((o, s) => o ? names[s] + ': ' + o.h.mode + ' [' + o.h.f.map(x => x ? 1 : 0).join('') + '] pinch ' + o.h.ratio.toFixed(2) : null)
       .filter(Boolean).join('\n') + '\nlast sent: ' + lastSent;
 
@@ -273,7 +278,12 @@ function onResults(res) {
 
   // both fists held 0.5 s: site home
   if (hold(holds.fist, bothMode('fist'), pts, now, 500, false) && now - lastHome > 2500) { lastHome = now; send({ kind: 'home' }); }
+  // both thumbs up held 0.5 s: scroll to top.  both pinkies up held 0.5 s: hologram keyboard
+  if (hold(holds.thumbs, bothMode('thumbsup'), pts, now, 500, false) && now - lastTop > 2500) { lastTop = now; setScroll(0); send({ kind: 'top' }); }
+  if (hold(holds.pinky, bothMode('pinky'), pts, now, 500, false) && now - lastKbd > 2000) { lastKbd = now; send({ kind: 'kbd' }); }
   if (bothMode('fist')) { setScroll(0, true); statusEl.textContent = 'Both fists: hold for home'; return; }
+  if (bothMode('thumbsup')) { setScroll(0); statusEl.textContent = 'Both thumbs up: hold for top'; return; }
+  if (bothMode('pinky')) { statusEl.textContent = 'Both pinkies: hold for keyboard'; return; }
 
   // middle finger: one hand = 🖕, both hands = 🖕🖕
   const nm = hs.filter(o => o && o.h.mode === 'middle').length;
@@ -308,24 +318,6 @@ function onResults(res) {
     .filter(Boolean).join('  |  ');
 }
 
-// ---------- head tilt -> tabs (needs lib/face_detection) ----------
-const tilt = { armed: true, start: 0 };
-function onFace(res) {
-  const det = res.detections && res.detections[0];
-  const k = det && (det.landmarks || det.keypoints);
-  if (!k || k.length < 2) { tiltDeg = null; return; }
-  const A = k[0].x < k[1].x ? k[0] : k[1], B = k[0].x < k[1].x ? k[1] : k[0];   // A = image-left eye
-  const deg = Math.atan2(B.y - A.y, (B.x - A.x) * asp) * 180 / Math.PI;       // < 0: tilted to your right
-  tiltDeg = deg;
-  if (!enabled || !$('tilt').checked) { tilt.start = 0; return; }
-  const now = performance.now(), a = Math.abs(deg);
-  if (a < 7) { tilt.armed = true; tilt.start = 0; }
-  else if (tilt.armed && a > 15 && now - lastTab > 900) {
-    if (!tilt.start) tilt.start = now;
-    else if (now - tilt.start > 250) { tilt.armed = false; tilt.start = 0; lastTab = now; send({ kind: 'tab', dir: deg < 0 ? 'right' : 'left' }); }
-  } else if (a < 15) tilt.start = 0;
-}
-
 async function start() {
   if (typeof Hands === 'undefined') { statusEl.textContent = 'Missing lib/hands: run the fetch-libs workflow'; return; }
   const saved = localStorage.getItem('hm_cam');
@@ -354,14 +346,7 @@ async function start() {
   hands.setOptions({ maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
   hands.onResults(onResults);
 
-  let fd = null;
-  if (typeof FaceDetection !== 'undefined') {
-    fd = new FaceDetection({ locateFile: f => 'lib/face_detection/' + f });
-    fd.setOptions({ model: 'short', minDetectionConfidence: 0.5 });
-    fd.onResults(onFace);
-  }
-
-  let busy = false, lastRun = 0, n = 0;
+  let busy = false, lastRun = 0;
   const tick = new Worker('tick-worker.js');
   tick.onmessage = async () => {
     const t = performance.now();
@@ -369,7 +354,6 @@ async function start() {
     lastRun = t; busy = true;
     try {
       await hands.send({ image: video });
-      if (fd && $('tilt').checked && ++n % 4 === 0) await fd.send({ image: video });   // face at ~1/4 rate: cheap
     } catch (e) {}
     busy = false;
   };
