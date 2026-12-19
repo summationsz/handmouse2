@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Hand Mouse v6</title>
+<title>Hand Mouse v7</title>
 <style>
   body { margin:0; padding:10px; font:14px system-ui, "Segoe UI", sans-serif; background:#161b22; color:#e8edf3; }
   #cam { position:relative; width:100%; aspect-ratio:4/3; background:#000; border-radius:8px; overflow:hidden; }
@@ -13,19 +13,21 @@
   input[type=range] { vertical-align:middle; width:140px; }
   .tests { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
   .tests button { background:#1e252e; color:#e8edf3; border:1px solid #2c3644; border-radius:6px; padding:5px 9px; cursor:pointer; }
+  details { margin-top:8px; color:#92a0b2; font-size:12px; }
 </style>
 </head>
 <body>
   <div id="cam"><video id="v" playsinline muted></video><canvas id="c" width="640" height="480"></canvas></div>
   <div id="status">Starting...</div>
-  <pre id="dbg">v2</pre>
+  <pre id="dbg">v7</pre>
+  <button id="power" style="background:#1f56e0;color:#fff;border:0;border-radius:6px;padding:7px 12px;cursor:pointer;margin:4px 0">ON (click to turn off)</button>
   <label>Camera <select id="camsel" style="max-width:220px"></select></label>
   <label>Tracking rate <select id="fps"><option>20</option><option>30</option><option>45</option><option>60</option></select> fps</label>
-  <label><input type="checkbox" id="invert"> Invert scroll</label>
-  <label>Scroll speed <input type="range" id="gain" min="0.5" max="8" step="0.5" value="2"></label>
+  <label>Cursor speed <input type="range" id="cspeed" min="1" max="10" step="0.5" value="4"></label>
+  <label>Scroll speed <input type="range" id="gain" min="1" max="10" step="0.5" value="5"></label>
   <label>Swipe distance <input type="range" id="swipe" min="1" max="3" step="0.1" value="1.6"></label>
-  <button id="power" style="background:#1f56e0;color:#fff;border:0;border-radius:6px;padding:7px 12px;cursor:pointer;margin-top:4px">ON (click to turn off)</button>
-  <div style="font-size:12px;color:#92a0b2;margin-top:4px">Or hold both open palms still for ~1 second to toggle.</div>
+  <label><input type="checkbox" id="invert"> Invert scroll</label>
+  <label><input type="checkbox" id="tilt" checked> Head tilt = switch tab</label>
   <div class="tests">
     <button data-t="back">Test back</button>
     <button data-t="forward">Test forward</button>
@@ -33,8 +35,16 @@
     <button data-t="tabR">Test tab →</button>
     <button data-t="zin">Test zoom +</button>
     <button data-t="zout">Test zoom −</button>
+    <button data-t="home">Test home</button>
   </div>
+  <details><summary>Gestures</summary>
+    Point (index): cursor · Pinch thumb+index: click · Both hands pinch, apart/together: zoom ·
+    Both open palms 0.5s: on/off · Both fists 0.5s: site home · Open palm swipe: back/forward ·
+    Gun finger left/right: tab · Head tilt: tab · Index+middle up/down (hold): scroll · Fist: stop scroll ·
+    Middle finger: 🖕 (two hands: 🖕🖕)
+  </details>
   <script src="lib/hands/hands.js"></script>
+  <script src="lib/face_detection/face_detection.js"></script>
   <script src="tracker.js"></script>
 </body>
 </html>

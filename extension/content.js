@@ -1,6 +1,9 @@
-// Runs in the top frame of every page: draws the cursor, scrolls and clicks.
+// Top frame of every page: cursor, click, scroll, zoom, HUD confirmations, emoji, home.
 if (window === window.top) {
-  let cur = null, x = innerWidth / 2, y = innerHeight / 2, acc = 0, sTarget = null, sT = 0;
+  let cur = null, hud = null, hudT = 0;
+  let x = innerWidth / 2, y = innerHeight / 2, acc = 0, sTarget = null, sT = 0;
+  let vel = 0, lastV = 0, raf = 0, lastFrame = 0;
+
   const place = s => { cur.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + s + ')'; };
 
   function ensure() {
@@ -12,6 +15,30 @@ if (window === window.top) {
     document.documentElement.appendChild(cur);
   }
 
+  // small confirmation window: shows the last command that was executed
+  function toast(text) {
+    if (!hud) {
+      hud = document.createElement('div');
+      hud.style.cssText = 'position:fixed;right:16px;bottom:16px;background:rgba(20,24,32,.92);color:#fff;' +
+        'font:600 14px system-ui,sans-serif;padding:8px 14px;border-radius:10px;z-index:2147483647;' +
+        'pointer-events:none;opacity:0;transition:opacity .2s;box-shadow:0 2px 10px rgba(0,0,0,.35)';
+      document.documentElement.appendChild(hud);
+    }
+    hud.textContent = text; hud.style.opacity = '1';
+    clearTimeout(hudT); hudT = setTimeout(() => { hud.style.opacity = '0'; }, 1100);
+  }
+
+  function emoji(text) {
+    const e = document.createElement('div');
+    e.textContent = text;
+    e.style.cssText = 'position:fixed;left:50%;top:45%;transform:translate(-50%,-50%) scale(.6);font-size:150px;' +
+      'line-height:1;z-index:2147483647;pointer-events:none;opacity:0;transition:transform .35s,opacity .35s';
+    document.documentElement.appendChild(e);
+    requestAnimationFrame(() => { e.style.opacity = '1'; e.style.transform = 'translate(-50%,-50%) scale(1)'; });
+    setTimeout(() => { e.style.opacity = '0'; }, 900);
+    setTimeout(() => e.remove(), 1300);
+  }
+
   function scrollableAt(el) {
     while (el && el !== document.body && el !== document.documentElement) {
       const s = getComputedStyle(el);
@@ -19,6 +46,32 @@ if (window === window.top) {
       el = el.parentElement;
     }
     return null;
+  }
+
+  function scrollTarget() {
+    const n = Date.now();
+    if (n - sT > 400) { sTarget = scrollableAt(document.elementFromPoint(x, y)); sT = n; }
+    return sTarget;
+  }
+
+  function scrollPx(px) {
+    acc += px;
+    const p = Math.trunc(acc);
+    if (p === 0) return;
+    acc -= p;
+    const t = scrollTarget();
+    const o = { top: p, left: 0, behavior: 'instant' };
+    if (t) t.scrollBy(o); else window.scrollBy(o);
+  }
+
+  // continuous scrolling (joystick style); stops by itself if updates stop arriving
+  function loop(ts) {
+    raf = 0;
+    if (vel === 0) return;
+    if (Date.now() - lastV > 350) { vel = 0; return; }
+    const dt = Math.min(50, ts - lastFrame) / 1000; lastFrame = ts;
+    scrollPx(vel * innerHeight * dt);
+    raf = requestAnimationFrame(loop);
   }
 
   function ripple() {
@@ -29,15 +82,6 @@ if (window === window.top) {
     document.documentElement.appendChild(r);
     requestAnimationFrame(() => { r.style.transform = 'scale(2)'; r.style.opacity = '0'; });
     setTimeout(() => r.remove(), 450);
-  }
-
-  function toast(text) {
-    const t = document.createElement('div');
-    t.textContent = text;
-    t.style.cssText = 'position:fixed;left:50%;top:24px;transform:translateX(-50%);background:#1f56e0;color:#fff;' +
-      'font:600 16px system-ui,sans-serif;padding:8px 18px;border-radius:8px;z-index:2147483647;pointer-events:none';
-    document.documentElement.appendChild(t);
-    setTimeout(() => t.remove(), 800);
   }
 
   function click() {
@@ -56,35 +100,31 @@ if (window === window.top) {
   chrome.runtime.onMessage.addListener(m => {
     if (!m || m.target !== 'page') return;
     ensure();
-    if (m.kind === 'hide') { cur.style.display = 'none'; return; }
-    if (m.kind === 'cursor') {
-      x = m.nx * innerWidth; y = m.ny * innerHeight;
-      cur.style.display = 'block'; place(1);
-    }
-    if (m.kind === 'click') {
-      x = m.nx * innerWidth; y = m.ny * innerHeight;
-      cur.style.display = 'block'; place(0.6);
-      click();
-    }
-    if (m.kind === 'toast') { toast(m.text); return; }
-    if (m.kind === 'zoom') {
-      // Try app-level zoom first (maps, images, docs): ctrl+wheel. Fall back to browser zoom.
-      const el = document.elementFromPoint(x, y) || document.body;
-      const ev = new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true,
-        deltaY: -Math.log(m.factor) * 400, clientX: x, clientY: y });
-      const handled = !el.dispatchEvent(ev);
-      if (!handled) chrome.runtime.sendMessage({ target: 'bg', kind: 'zoom', factor: m.factor });
-    }
-    if (m.kind === 'scroll') {
-      acc += m.dy * innerHeight;          // keep fractions so slow scrolls aren't lost
-      const px = Math.trunc(acc);
-      if (px === 0) return;
-      acc -= px;
-      const nowT = Date.now();
-      if (nowT - sT > 400) { sTarget = scrollableAt(document.elementFromPoint(x, y)); sT = nowT; }   // cached: no layout work per message
-      const t = sTarget;
-      const o = { top: px, left: 0, behavior: 'instant' };   // ignore smooth-scroll lag
-      if (t) t.scrollBy(o); else window.scrollBy(o);
+    switch (m.kind) {
+      case 'hide': cur.style.display = 'none'; vel = 0; break;
+      case 'cursor':
+        x = m.nx * innerWidth; y = m.ny * innerHeight;
+        cur.style.display = 'block'; place(1); break;
+      case 'click':
+        x = m.nx * innerWidth; y = m.ny * innerHeight;
+        cur.style.display = 'block'; place(0.6);
+        click(); toast('Click'); break;
+      case 'scrollv':
+        vel = m.v; lastV = Date.now();
+        if (vel !== 0 && !raf) { lastFrame = performance.now(); raf = requestAnimationFrame(loop); }
+        break;
+      case 'toast': toast(m.text); break;
+      case 'emoji': emoji(m.text); toast(m.text); break;
+      case 'home': toast('Home'); setTimeout(() => location.assign(location.origin + '/'), 200); break;
+      case 'zoom': {
+        // app-level zoom first (maps, images, docs): ctrl+wheel. Fall back to browser zoom.
+        const el = document.elementFromPoint(x, y) || document.body;
+        const ev = new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true,
+          deltaY: -Math.log(m.factor) * 400, clientX: x, clientY: y });
+        const handled = !el.dispatchEvent(ev);
+        if (!handled) chrome.runtime.sendMessage({ target: 'bg', kind: 'zoom', factor: m.factor });
+        break;
+      }
     }
   });
 }
